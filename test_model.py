@@ -1,6 +1,6 @@
 import numpy as np
 import pandas as pd
-from model import MU, replay
+from model import MU, replay, select
 
 
 def test_circle():
@@ -21,5 +21,30 @@ def test_circle():
     print('Circular orbit: max error', max(dr), 'm')
 
 
+
+def test_inputs():
+    # Synthetic validation cases only. The flight files are never modified.
+    d = pd.DataFrame({'UT_s': [0., .25, .5], 'sample': [0, 1, 2],
+                      'body': 'Duna', 'body_end': 'Duna', 'stage': 2, 'stage_end': 2,
+                      'UT_span_s': 0., 'altitude_m': 400000., 'mass_kg': 3000.,
+                      'packed': False, 'thrust_N': 100., 'thrust_quality': 'single_nozzle_per_engine'})
+    for k in 'xyz':
+        d['r_local_m_'+k] = 720000. if k == 'x' else 0.
+        d['v_local_m_s_'+k] = 647. if k == 'y' else 0.
+        d['thrust_est_local_N_'+k] = 100. if k == 'y' else 0.
+    for field, value in [('UT_s', 0.), ('UT_s', np.nan), ('mass_kg', 0.),
+                         ('v_local_m_s_y', np.inf), ('thrust_N', np.nan),
+                         ('UT_span_s', .2), ('body_end', 'Sun'), ('stage', 3),
+                         ('packed', True), ('sample', 9), ('thrust_est_local_N_y', np.nan)]:
+        bad = d.copy()
+        bad.loc[1, field] = value
+        with np.testing.assert_raises(ValueError):
+            replay(select(bad, 0, 2, 'Duna', True), 'Duna', True)
+    with np.testing.assert_raises(ValueError):
+        replay(d.iloc[:0], 'Duna', True)
+    print('Input validation: 12 invalid intervals rejected')
+
+
 if __name__ == '__main__':
     test_circle()
+    test_inputs()

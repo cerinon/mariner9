@@ -1,0 +1,26 @@
+{
+  "schema_version": 1,
+  "vessel": "Mariner 9 - Atlas Centaur",
+  "initial_UT_s": 24960301.32878207,
+  "interval_wall_s": 0.25,
+  "bodies": {
+    "Sun": {
+      "mu_m3_s2": 1.1723327948324905e+18,
+      "radius_m": 261600000.0,
+      "atmosphere_m": 600000.0,
+      "soi_m": null
+    },
+    "Kerbin": {
+      "mu_m3_s2": 3531599999999.9995,
+      "radius_m": 600000.0,
+      "atmosphere_m": 70000.0,
+      "soi_m": 84159286.47963049
+    },
+    "Duna": {
+      "mu_m3_s2": 301363211975.0977,
+      "radius_m": 320000.0,
+      "atmosphere_m": 50000.0,
+      "soi_m": 47921949.369738035
+    }
+  }
+}

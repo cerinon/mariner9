@@ -1,0 +1,6 @@
+data/02_Final_telemetry/* -text
+KSP/** -text
+*.png binary
+*.pdf binary
+*.pptx binary
+*.docx binary

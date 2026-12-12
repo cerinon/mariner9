@@ -1,0 +1,12 @@
+Ideal transfer: 302.037 days, phase 44.361 deg
+Delta-v: 1033.279 + 585.712 m/s; ideal fuel 2221.776 kg
+Model energy at samples 612 and 827 (J/kg): 332181.7869140773 -6122.6325116497355
+KSP energy at sample 827 (J/kg): -6262.93655526042
+KSP energy at sample 828, engine off (J/kg): -6267.725699436002
+        arc  rows   duration_s      rms_m    final_m  final_v_m_s  mass_error_kg
+    parking   148 9.054000e+01   0.000045   0.000082 2.584688e-07       0.000000
+  departure   239 5.956000e+01 228.802914 260.379734 1.797161e+00      -1.806375
+solar_coast    51 5.320845e+06   3.767586   5.600763 8.321950e-07       0.000000
+ duna_burn1   216 5.382000e+01   6.971492  18.607432 1.211269e+00       1.196413
+ duna_burn2    51 1.252000e+01   6.077754  12.257435 1.346852e+00       1.343254
+ duna_burn3    86 2.128000e+01   1.465112   0.774755 4.472968e-01      -0.430546

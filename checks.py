@@ -1,6 +1,7 @@
 """Дополнительные проверки расчёта. Запуск из папки с model.py или с путём к ней.
-Только читает CSV и reference/summary.csv. Ничего не меняет в файлах проекта.
+Читает телеметрию, параметры Дюны из JSON и таблицу reference/summary.csv.
 """
+import json
 import sys
 from pathlib import Path
 
@@ -21,6 +22,12 @@ for stamp in ('094422', '095403', '095639', '100317'):
         sys.exit(f'В папке {data} нужен один CSV с меткой {stamp}. Найдено: {len(files)}.')
     path = files[0]
     logs[stamp] = pd.read_csv(path)
+    if stamp == '100317':
+        # Границы атмосферы и сферы влияния берём из записи манёвров у Дюны.
+        meta = path.with_suffix('.json')
+        if not meta.is_file():
+            sys.exit(f'Для проверки орбиты не найден файл {meta}')
+        duna = json.loads(meta.read_text(encoding='utf-8'))['bodies']['Duna']
     rows, cols = logs[stamp].shape
     print(f"{path.name} — строк: {rows}, столбцов: {cols}")
 
@@ -49,7 +56,7 @@ def orbit(x, v):
     h = norm(np.cross(x, v))
     ecc = np.sqrt(1 + 2*energy*(h/mu)**2)
     sma = -mu/(2*energy)
-    return energy, sma, ecc, sma*(1-ecc)-320000, sma*(1+ecc)-320000
+    return energy, sma, ecc, sma*(1-ecc)-duna['radius_m'], sma*(1+ecc)-duna['radius_m']
 
 
 ref = pd.read_csv(root / 'reference' / 'summary.csv').set_index('arc')
@@ -93,8 +100,10 @@ for name, raw, first, last, body, powered in arcs:
             if name == 'duna_burn1':
                 energy = elements[0]
                 negative = np.flatnonzero(energy < 0)
-                if not len(negative) or negative[0] == 0:
+                if not len(negative) or energy[0] <= 0 or eps >= 0:
                     sys.exit(f'{source}: на участке нет ожидаемого перехода от положительной энергии к отрицательной.')
+                if not (duna['atmosphere_m'] < hp <= ha and ha + duna['radius_m'] < duna['soi_m']):
+                    sys.exit(f'{source}: проверьте границы орбиты в конце первого торможения.')
                 k = negative[0]
                 pair = w['sample'].values[k-1:k+1]
                 np.testing.assert_array_equal(pair, [785, 786], err_msg='Знак энергии изменился в другом интервале')
@@ -106,9 +115,18 @@ print('Отсчёт   Тяга, Н   Энергия, Дж/кг   Перицен�
 for i in [611, 612, 827, 828, 1552, 2002, 2426]:
     w = e.loc[e['sample'] == i]
     eps = orbit(*state(w))[0][0]
-    print(f'{i:6} {w.thrust_N.iloc[0]:9.2f} {eps:16.3f} '
-          f'{w.periapsis_alt_m.iloc[0]:14.2f} {w.apoapsis_alt_m.iloc[0]:13.2f}')
-print('До захвата орбита открытая. Отрицательное значение апоцентра — условное показание KSP.')
+    hp, ha = w.periapsis_alt_m.iloc[0], w.apoapsis_alt_m.iloc[0]
+    # У пролётной гиперболы нет апоцентра.
+    apo = f'{ha:.2f}' if eps < 0 else '—'
+    print(f'{i:6} {w.thrust_N.iloc[0]:9.2f} {eps:16.3f} {hp:14.2f} {apo:>13}')
+    if i == 828:
+        ra = ha + duna['radius_m']
+        if not (w.thrust_N.iloc[0] == 0 and eps < 0 and duna['atmosphere_m'] < hp <= ha
+                and ra < duna['soi_m']):
+            sys.exit('В отсчёте 828 захват после выключения двигателя не подтверждён.')
+
+print('В отсчёте 828 тяги нет. Перицентр выше атмосферы, апоцентр внутри сферы влияния Дюны.')
+print(f"Радиус апоцентра {ra/1000:.1f} км, радиус сферы влияния {duna['soi_m']/1000:.1f} км.")
 
 print(f'\nРасход между орбитами: {a.mass_kg.iloc[-1]-e.mass_kg.iloc[-1]:.3f} кг')
 print(f'Δv по изменению массы при уходе от Кербина: {M.C*np.log(a.mass_kg.iloc[-1]/c.mass_kg.iloc[-1]):.3f} м/с')

@@ -96,11 +96,13 @@ def select(d, first, last, body, powered):
         raise ValueError(f'В диапазоне {first}–{last} пропущены отсчёты или нарушен их порядок.')
     ok = ((w.body == body) & (w.body_end == body) & (w.stage == 2)
           & (w.stage_end == 2) & (w.altitude_m >= ATM[body]))
+    if (w.UT_span_s < 0).any() or not np.isfinite(w.altitude_m).all():
+        raise ValueError('Проверьте высоту и длительность опроса.')
     if powered:
-        ok &= (~w.packed & (w.thrust_N > .1) & (w.thrust_quality == 'single_nozzle_per_engine'))
+        ok &= (w.packed.eq(False) & (w.thrust_N > .1) & (w.thrust_quality == 'single_nozzle_per_engine'))
     else:
         ok &= w.thrust_N.between(0, .1)
-    if not ok.all() or not np.isfinite(w[['UT_s', 'UT_span_s', 'thrust_N']]).all().all():
+    if ok.isna().any() or not ok.all() or not np.isfinite(w[['UT_s', 'UT_span_s', 'thrust_N']]).all().all():
         raise ValueError(f'Проверьте отсчёты {first}–{last}: режим полёта изменился или данные неполные.')
     # При работающем двигателе не пропускаем отдельные строки, чтобы не терять данные о тяге.
     good = w.UT_span_s.between(0, .1)
@@ -111,6 +113,53 @@ def select(d, first, last, body, powered):
     if w.UT_s.duplicated().any():
         raise ValueError('У нескольких измерений совпадает игровое время.')
     return w
+
+
+def duna_energy(r, v):
+    # Для каждой строки берём расстояние до центра Дюны и скорость относительно неё.
+    return np.sum(v*v, axis=1)/2 - MU['Duna']/np.linalg.norm(r, axis=1)
+
+
+def capture_result(d, t, y, after, out):
+    calc = duna_energy(y[:3].T, y[3:6].T)
+    game = duna_energy(vectors(d, 'r_local_m'), vectors(d, 'v_local_m_s'))
+    if (len(after) != 1 or after.body.iloc[0] != 'Duna' or after.body_end.iloc[0] != 'Duna'
+            or after.thrust_N.iloc[0] != 0 or after.UT_s.iloc[0] <= d.UT_s.iloc[-1]):
+        raise ValueError('Ожидался отсчёт 828 у Дюны с выключенным двигателем.')
+    # После последней точки расчёта проверяем только запись KSP.
+    coast = duna_energy(vectors(after, 'r_local_m'), vectors(after, 'v_local_m_s'))[0]
+    if not np.isfinite(coast):
+        raise ValueError('Проверьте координаты и скорость в отсчёте 828.')
+    print('\nПервое торможение у Дюны. Удельная энергия, Дж/кг')
+    print(f'Начало участка (612): {calc[0]:+.2f}')
+    for name, energy in [('Модель', calc), ('KSP', game)]:
+        crossings = np.flatnonzero((energy[:-1] >= 0) & (energy[1:] < 0))
+        if not len(crossings):
+            print(f'{name}: перехода к отрицательной энергии нет.')
+            continue
+        i = crossings[0]
+        first, last = d['sample'].iloc[i:i+2]
+        print(f'{name}: отсчёты {first}–{last} ({t[i]:.2f}–{t[i+1]:.2f} с), '
+              f'энергия {energy[i]:+.2f} и {energy[i+1]:+.2f} Дж/кг')
+    print(f'Конец участка (827): модель {calc[-1]:+.2f}, KSP {game[-1]:+.2f}')
+    print(f'После выключения двигателя (828): KSP {coast:+.2f}')
+
+    fig, axes = plt.subplots(1, 2, figsize=(10, 4))
+    # Показываем только измеренные моменты. Точный момент пересечения нуля неизвестен.
+    for ax, mask, title in zip(axes, [t >= 0, np.abs(game) < 3000],
+                               ['Первое торможение у Дюны', 'Вблизи смены знака']):
+        ax.axhline(0, color='0.25', lw=1)
+        ax.plot(t[mask], game[mask]/1000, 'o', ms=6, mfc='none', label='KSP')
+        ax.plot(t[mask], calc[mask]/1000, '+', ms=6, label='Модель')
+        ax.set_title(title)
+        ax.set_xlabel('Время от начала участка, с')
+        ax.grid(alpha=.3)
+        ax.legend()
+    axes[0].set_ylabel('Удельная энергия, кДж/кг')
+    axes[1].locator_params(axis='x', nbins=5)
+    fig.tight_layout()
+    fig.savefig(out/'capture_energy.png', dpi=180)
+    plt.close(fig)
 
 
 def main():
@@ -132,7 +181,7 @@ def main():
     # KSP даёт высоты над поверхностью. Для расчёта прибавляем радиус планеты.
     hohmann(600000 + (p.apoapsis_alt_m+p.periapsis_alt_m)/2,
             320000 + (e.apoapsis_alt_m+e.periapsis_alt_m)/2, p.mass_kg)
-    # Границы участков выбрали по телеметрии до расчёта ошибок.
+    # В каждом интервале сохраняются центральное тело, ступень и режим двигателя.
     # Разгон начинаем с отсчёта 331, потому что опрос 330 занял 0,18 с.
     cases = [('parking', launch, 1024, 1171, 'Kerbin', False),
              ('departure', transfer, 331, 569, 'Kerbin', True),
@@ -147,29 +196,23 @@ def main():
         rows.append([name, len(d), t[-1], np.sqrt(np.mean(dr**2)), dr[-1], dv[-1],
                      y[6, -1] - d.mass_kg.iloc[-1]])
         if name == 'duna_burn1':
-            def energy(r, v):
-                return np.dot(v, v)/2 - MU[body]/np.linalg.norm(r)
-            start = energy(y[:3, 0], y[3:6, 0])
-            end = energy(y[:3, -1], y[3:6, -1])
-            game = energy(vectors(d, 'r_local_m')[-1], vectors(d, 'v_local_m_s')[-1])
-            # В точке 827 двигатель ещё работал. По записи 828 проверяем знак энергии уже без тяги.
-            coast = capture[capture['sample'] == 828]
-            if len(coast) != 1 or coast.thrust_N.iloc[0] != 0 or coast.body.iloc[0] != body:
-                raise ValueError('Ожидался отсчёт 828 у Дюны с выключенным двигателем.')
-            after = energy(vectors(coast, 'r_local_m')[0], vectors(coast, 'v_local_m_s')[0])
-            print('\nПервое торможение у Дюны. Удельная энергия, Дж/кг')
-            print(f'Начало участка (612): {start:+.2f}')
-            print(f'Конец участка (827): модель {end:+.2f}, KSP {game:+.2f}')
-            print(f'После выключения двигателя (828): KSP {after:+.2f}')
+            capture_result(d, t, y, capture[capture['sample'] == 828], out)
         solar = body == 'Sun'
         x = t/21600 if solar else t
         fig, ax = plt.subplots(2, 1, figsize=(7, 6), sharex=True)
-        ax[0].plot(x, dr, 'o-' if solar else '-', ms=3, label='Расхождение с KSP')
-        ax[1].plot(x, np.linalg.norm(vectors(d, 'v_local_m_s'), axis=1), label='KSP')
+        # На опорной орбите ошибки меньше миллиметра. Выводим скорость без смещения шкалы.
+        parking = name == 'parking'
+        style = '-' if powered else 'o-'
+        ax[0].plot(x, dr*1000 if parking else dr, 'o' if parking else style,
+                   ms=3, label='Расхождение с KSP')
+        if parking:
+            ax[1].ticklabel_format(axis='y', style='plain', useOffset=False)
+        ax[1].plot(x, np.linalg.norm(vectors(d, 'v_local_m_s'), axis=1),
+                   'o' if parking else '-', ms=3, label='KSP')
         ax[1].plot(x, np.linalg.norm(y[3:6], axis=0), '--', label='Модель')
         ax[1].set_ylabel('Скорость, м/с')
         ax[1].set_xlabel('Время, игровые сутки (6 ч)' if solar else 'Время, с')
-        ax[0].set_ylabel('Ошибка положения, м')
+        ax[0].set_ylabel('Ошибка положения, мм' if parking else 'Ошибка положения, м')
         for a in ax:
             a.grid()
             a.legend()

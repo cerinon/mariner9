@@ -16,9 +16,13 @@ import model as M
 data = root / 'data' / '02_Final_telemetry'
 logs = {}
 for stamp in ('094422', '095403', '095639', '100317'):
-    path, = data.glob(f'flight_20261202_{stamp}_*.csv')
+    files = list(data.glob(f'flight_20261202_{stamp}_*.csv'))
+    if len(files) != 1:
+        sys.exit(f'В папке {data} нужен один CSV с меткой {stamp}. Найдено: {len(files)}.')
+    path = files[0]
     logs[stamp] = pd.read_csv(path)
-    print(path.name, logs[stamp].shape)
+    rows, cols = logs[stamp].shape
+    print(f"{path.name} — строк: {rows}, столбцов: {cols}")
 
 a, b, c, e = logs.values()
 arcs = [
@@ -54,42 +58,62 @@ for name, raw, first, last, body, powered in arcs:
     t, y, dr, dv = M.replay(w, body, powered)
     x, v = state(w)
     dm = y[6, -1] - w.mass_kg.iloc[-1]
-    print('\n', name, 'N, packed, max dt (s)', len(t), w.packed.sum(), max(np.diff(t)))
+    print(f'\n{M.TITLES[name]} (отсчёты {first}–{last})')
+    print(f'Точек: {len(t)}, из них в режиме packed: {w.packed.sum()}')
+    print(f'Время: {t[-1]:.2f} с. Наибольший интервал между точками: {max(np.diff(t)):.2f} с')
     row = [len(t), t[-1], np.sqrt(np.mean(dr**2)), dr[-1], dv[-1], dm]
-    print('N, duration, RMS, dr_end, dv_end, dm_end', [float(k) for k in row])
-    np.testing.assert_allclose(row, ref.loc[name].values, rtol=1e-5, atol=1e-7)
-    print('max dr, dv', max(dr), max(dv))
+    print(f'СКО положения: {row[2]:.7g} м')
+    print(f'В конце участка: δr = {dr[-1]:.7g} м, δv = {dv[-1]:.7g} м/с, Δm = {dm:.6f} кг')
+    np.testing.assert_allclose(row, ref.loc[name].values, rtol=1e-5, atol=1e-7,
+                               err_msg=f'{M.TITLES[name]}: расхождение с эталонной таблицей')
+    print(f'Максимальные отклонения: {max(dr):.7g} м и {max(dv):.7g} м/с')
     _, z, dr2, dv2 = M.replay(w, body, powered, rtol=1e-12, atol=1e-9, step=.05)
-    print('control dr_end, RMS, dv_end, model shift (m)', dr2[-1],
-          np.sqrt(np.mean(dr2**2)), dv2[-1], norm(z[:3, -1]-y[:3, -1]))
+    print(f'При строгих допусках: δr = {dr2[-1]:.7g} м, δv = {dv2[-1]:.7g} м/с, '
+          f'СКО = {np.sqrt(np.mean(dr2**2)):.7g} м')
+    print(f'Расстояние между конечными точками двух расчётов: {norm(z[:3, -1]-y[:3, -1]):.7g} м')
     if powered:
-        np.testing.assert_allclose(y[6, 0]-y[6, -1], np.trapezoid(w.thrust_N, t)/M.C,
-                                   rtol=0, atol=0.0001)
-        print('propellant RK45, from F and KSP (kg)', y[6, 0]-y[6, -1], np.trapezoid(w.thrust_N, t)/M.C,
-              w.mass_kg.iloc[0]-w.mass_kg.iloc[-1])
+        used = y[6, 0] - y[6, -1]
+        integral = np.trapezoid(w.thrust_N, t)/M.C
+        np.testing.assert_allclose(used, integral, rtol=0, atol=0.0001,
+                                   err_msg='Расход по RK45 и по формуле трапеций отличается больше чем на 0,0001 кг')
+        print(f'Расход, кг: RK45 {used:.6f}, метод трапеций {integral:.6f}, '
+              f'KSP {w.mass_kg.iloc[0]-w.mass_kg.iloc[-1]:.6f}')
     if name == 'departure':
-        print('dt, dr[1], v0*span, projected offset (s)', t[1], dr[1],
-              norm(v[0])*w.UT_span_s.iloc[0], (y[:3, 1]-x[1])@v[1]/(v[1]@v[1]))
+        offset = (y[:3, 1]-x[1])@v[1]/(v[1]@v[1])
+        print(f'Через {t[1]:.2f} с отклонение положения уже {dr[1]:.3f} м.')
+        print(f'Путь за время первого опроса: около {norm(v[0])*w.UT_span_s.iloc[0]:.3f} м')
+        print(f'Оценка сдвига времени по проекции ошибки: {offset:.6f} с')
     if body == 'Duna':
-        print('endpoint energy, a, e, hp, ha (SI)')
-        for source, r, u in [('model', y[:3].T, y[3:6].T), ('KSP', x, v)]:
+        print('Параметры орбиты в конце участка')
+        for source, r, u in [('Модель', y[:3].T, y[3:6].T), ('KSP', x, v)]:
             elements = orbit(r, u)
-            print(source, [float(k[-1]) for k in elements])
+            eps, sma, ecc, hp, ha = (arr[-1] for arr in elements)
+            print(f'{source}: энергия {eps:.3f} Дж/кг, большая полуось {sma:.2f} м, e = {ecc:.8f}')
+            print(f'  Высоты перицентра и апоцентра: {hp:.2f} м и {ha:.2f} м')
             if name == 'duna_burn1':
                 energy = elements[0]
-                k = np.flatnonzero(energy < 0)[0]
-                np.testing.assert_array_equal(w['sample'].values[k-1:k+1], [785, 786])
-                print('sign change', w['sample'].values[k-1:k+1], t[k-1:k+1], energy[k-1:k+1])
+                negative = np.flatnonzero(energy < 0)
+                if not len(negative) or negative[0] == 0:
+                    sys.exit(f'{source}: на участке нет ожидаемого перехода от положительной энергии к отрицательной.')
+                k = negative[0]
+                pair = w['sample'].values[k-1:k+1]
+                np.testing.assert_array_equal(pair, [785, 786], err_msg='Знак энергии изменился в другом интервале')
+                print(f'  Смена знака между отсчётами {pair[0]} и {pair[1]} ({t[k-1]:.2f}–{t[k]:.2f} с).')
+                print(f'  Энергия: {energy[k-1]:+.3f} и {energy[k]:+.3f} Дж/кг')
 
-print('\nKSP around burns (energy in J/kg)')
+print('\nМанёвры у Дюны по данным KSP')
+print('Отсчёт   Тяга, Н   Энергия, Дж/кг   Перицентр, м   Апоцентр, м')
 for i in [611, 612, 827, 828, 1552, 2002, 2426]:
     w = e.loc[e['sample'] == i]
-    print(i, 'thrust, energy, hp, ha', w.thrust_N.iloc[0], orbit(*state(w))[0][0],
-          w.periapsis_alt_m.iloc[0], w.apoapsis_alt_m.iloc[0])
-print('Mass used (kg)', a.mass_kg.iloc[-1]-e.mass_kg.iloc[-1])
-print('Equivalent dv leaving and arriving (m/s)',
-      M.C*np.log(a.mass_kg.iloc[-1]/c.mass_kg.iloc[-1]),
-      M.C*np.log(c.mass_kg.iloc[-1]/e.mass_kg.iloc[-1]))
-print('Burn start to burn start (KSP days)', (e.UT_s.iloc[612]-c.UT_s.iloc[188])/21600)
+    eps = orbit(*state(w))[0][0]
+    print(f'{i:6} {w.thrust_N.iloc[0]:9.2f} {eps:16.3f} '
+          f'{w.periapsis_alt_m.iloc[0]:14.2f} {w.apoapsis_alt_m.iloc[0]:13.2f}')
+print('До захвата орбита открытая. Отрицательное значение апоцентра — условное показание KSP.')
+
+print(f'\nРасход между орбитами: {a.mass_kg.iloc[-1]-e.mass_kg.iloc[-1]:.3f} кг')
+print(f'Δv по изменению массы при уходе от Кербина: {M.C*np.log(a.mass_kg.iloc[-1]/c.mass_kg.iloc[-1]):.3f} м/с')
+print(f'Δv по изменению массы у Дюны: {M.C*np.log(c.mass_kg.iloc[-1]/e.mass_kg.iloc[-1]):.3f} м/с')
+print(f'От начала разгона до первого торможения: {(e.UT_s.iloc[612]-c.UT_s.iloc[188])/21600:.3f} игровых суток')
 x, v, d = (M.vectors(c, key)[188] for key in ('kerbin_r_sun_m', 'kerbin_v_sun_m_s', 'duna_r_sun_m'))
-print('Projected phase (deg)', np.degrees(np.arctan2(d@v/norm(v), d@x/norm(x))))
+print(f'Фазовый угол в проекции на плоскость орбиты Кербина: {np.degrees(np.arctan2(d@v/norm(v), d@x/norm(x))):.3f}°')
+print('Все шесть участков проверены.')

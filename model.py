@@ -11,6 +11,15 @@ C = 345 * 9.80665  # Эффективная скорость истечения 
 ATM = {'Kerbin': 70000, 'Sun': 600000, 'Duna': 50000}
 R1, R2 = 13599840256, 20726155264
 
+TITLES = {
+    'parking': 'Опорная орбита',
+    'departure': 'Часть разгона у Кербина',
+    'solar_coast': 'Солнечная дуга',
+    'duna_burn1': 'Захват у Дюны',
+    'duna_burn2': 'Снижение перицентра',
+    'duna_burn3': 'Скругление орбиты',
+}
+
 
 def hohmann(r1, r2, m):
     # R1 и R2 отсчитываем от Солнца, r1 и r2 — от центров планет.
@@ -25,8 +34,10 @@ def hohmann(r1, r2, m):
     dv1 = np.sqrt(v1**2 + 2*MU['Kerbin']/r1) - np.sqrt(MU['Kerbin']/r1)
     dv2 = np.sqrt(v2**2 + 2*MU['Duna']/r2) - np.sqrt(MU['Duna']/r2)
     fuel = m * (1 - np.exp(-(dv1 + dv2)/C))
-    print(f'Ideal transfer: {t/21600:.3f} days, phase {phase:.3f} deg')
-    print(f'Delta-v: {dv1:.3f} + {dv2:.3f} m/s; ideal fuel {fuel:.3f} kg')
+    print('Переход Гомана')
+    print(f'Время перелёта: {t/21600:.3f} игровых суток. Фазовый угол: {phase:.3f}°')
+    print(f'Δv на разгон и торможение: {dv1:.3f} + {dv2:.3f} = {dv1 + dv2:.3f} м/с')
+    print(f'Расчётный расход топлива и окислителя: {fuel:.3f} кг')
 
 
 def vectors(d, name):
@@ -35,7 +46,7 @@ def vectors(d, name):
 
 def replay(d, body, powered, rtol=1e-10, atol=1e-7, step=.25):
     if len(d) < 2:
-        raise ValueError('Need at least two samples')
+        raise ValueError('Для расчёта нужны хотя бы два отсчёта.')
     t = d.UT_s.to_numpy() - d.UT_s.iloc[0]
     r, v = vectors(d, 'r_local_m'), vectors(d, 'v_local_m_s')
     m = d.mass_kg.to_numpy()
@@ -44,14 +55,19 @@ def replay(d, body, powered, rtol=1e-10, atol=1e-7, step=.25):
     q = d.thrust_N.to_numpy()/C if powered else np.zeros(len(t))
 
     if not np.isfinite(np.column_stack((t, r, v, m, f, q))).all():
-        raise ValueError('Non-finite telemetry')
-    if np.any(np.diff(t) <= 0) or np.any(m <= 0) or np.any(np.linalg.norm(r, axis=1) == 0):
-        raise ValueError('Invalid telemetry interval')
-    # Интеграл расхода даёт массу топлива, которую сожгли бы за весь участок.
-    if np.any(q < 0) or np.trapezoid(q, t) >= m[0]:
-        raise ValueError('Invalid mass flow')
+        raise ValueError('В телеметрии есть пропуски или бесконечные значения.')
+    if np.any(np.diff(t) <= 0):
+        raise ValueError('Время каждого отсчёта должно быть больше предыдущего.')
+    if np.any(m <= 0):
+        raise ValueError('Масса аппарата должна быть положительной.')
+    if np.any(np.linalg.norm(r, axis=1) == 0):
+        raise ValueError('Расстояние до центра тела равно нулю.')
+    if np.any(q < 0):
+        raise ValueError('Расход топлива не может быть отрицательным.')
+    if np.trapezoid(q, t) >= m[0]:
+        raise ValueError('По данным о тяге к концу участка масса стала бы нулевой или отрицательной.')
     if powered and np.max(np.diff(t)) > 1:
-        raise ValueError('Gap in powered telemetry')
+        raise ValueError('При работающем двигателе между отсчётами прошло больше секунды.')
 
     def rhs(s, y):
         # В y идут три координаты, три компоненты скорости и масса.
@@ -67,7 +83,7 @@ def replay(d, body, powered, rtol=1e-10, atol=1e-7, step=.25):
     sol = solve_ivp(rhs, (0, t[-1]), np.r_[r[0], v[0], m[0]], t_eval=t,
                     method='RK45', rtol=rtol, atol=atol, max_step=step if powered else np.inf)
     if not sol.success:
-        raise RuntimeError(sol.message)
+        raise RuntimeError(f'Не удалось закончить расчёт орбиты. Сообщение SciPy: {sol.message}')
     # Берём длину разности векторов, чтобы учесть и отклонение по направлению.
     dr = np.linalg.norm(sol.y[:3].T - r, axis=1)
     dv = np.linalg.norm(sol.y[3:6].T - v, axis=1)
@@ -77,7 +93,7 @@ def replay(d, body, powered, rtol=1e-10, atol=1e-7, step=.25):
 def select(d, first, last, body, powered):
     w = d[d['sample'].between(first, last)]
     if not np.array_equal(w['sample'], np.arange(first, last+1)):
-        raise ValueError('Missing or unordered samples')
+        raise ValueError(f'В диапазоне {first}–{last} пропущены отсчёты или нарушен их порядок.')
     ok = ((w.body == body) & (w.body_end == body) & (w.stage == 2)
           & (w.stage_end == 2) & (w.altitude_m >= ATM[body]))
     if powered:
@@ -85,22 +101,28 @@ def select(d, first, last, body, powered):
     else:
         ok &= w.thrust_N.between(0, .1)
     if not ok.all() or not np.isfinite(w[['UT_s', 'UT_span_s', 'thrust_N']]).all().all():
-        raise ValueError('Flight regime changed or data are missing')
+        raise ValueError(f'Проверьте отсчёты {first}–{last}: режим полёта изменился или данные неполные.')
     # При работающем двигателе не пропускаем отдельные строки, чтобы не терять данные о тяге.
     good = w.UT_span_s.between(0, .1)
     if powered and not good.all():
-        raise ValueError('Slow poll in powered interval')
+        sample = w.loc[~good, 'sample'].iloc[0]
+        raise ValueError(f'Отсчёт {sample}: время опроса должно быть от 0 до 0,1 с при работающем двигателе.')
     w = w[good]
     if w.UT_s.duplicated().any():
-        raise ValueError('Repeated UT in selected samples')
+        raise ValueError('У нескольких измерений совпадает игровое время.')
     return w
 
 
 def main():
-    if len(sys.argv) not in (2, 3):
-        raise SystemExit('Usage: python model.py DATA_DIR [OUTPUT_DIR]')
+    help_requested = sys.argv[1:] in (['-h'], ['--help'])
+    if help_requested or len(sys.argv) not in (2, 3):
+        print('Запуск: python model.py папка_телеметрии [папка_результатов]')
+        print('Пример: python model.py data/02_Final_telemetry simple_results')
+        sys.exit(0 if help_requested else 2)
     data = Path(sys.argv[1])
     out = Path(sys.argv[2]) if len(sys.argv) > 2 else Path('simple_results')
+    if not data.is_dir():
+        raise SystemExit(f'Не найдена папка с телеметрией: {data}')
     out.mkdir(parents=True, exist_ok=True)
     # В файле 095403 ждали окна перелёта. Этот участок не рассчитываем.
     launch = pd.read_csv(data/'flight_20261202_094422_104567Z.csv')
@@ -118,8 +140,6 @@ def main():
              ('duna_burn1', capture, 612, 827, 'Duna', True),
              ('duna_burn2', capture, 1501, 1551, 'Duna', True),
              ('duna_burn3', capture, 1916, 2001, 'Duna', True)]
-    titles = ['Опорная орбита', 'Часть разгона у Кербина', 'Солнечная дуга',
-              'Захват у Дюны', 'Снижение перицентра', 'Скругление орбиты']
     rows = []
     for name, raw, first, last, body, powered in cases:
         d = select(raw, first, last, body, powered)
@@ -129,16 +149,18 @@ def main():
         if name == 'duna_burn1':
             def energy(r, v):
                 return np.dot(v, v)/2 - MU[body]/np.linalg.norm(r)
-            print('Model energy at samples 612 and 827 (J/kg):',
-                  energy(y[:3, 0], y[3:6, 0]), energy(y[:3, -1], y[3:6, -1]))
-            print('KSP energy at sample 827 (J/kg):', energy(vectors(d, 'r_local_m')[-1],
-                                             vectors(d, 'v_local_m_s')[-1]))
+            start = energy(y[:3, 0], y[3:6, 0])
+            end = energy(y[:3, -1], y[3:6, -1])
+            game = energy(vectors(d, 'r_local_m')[-1], vectors(d, 'v_local_m_s')[-1])
             # В точке 827 двигатель ещё работал. По записи 828 проверяем знак энергии уже без тяги.
             coast = capture[capture['sample'] == 828]
             if len(coast) != 1 or coast.thrust_N.iloc[0] != 0 or coast.body.iloc[0] != body:
-                raise ValueError('Expected coast at Duna sample 828')
-            print('KSP energy at sample 828, engine off (J/kg):',
-                  energy(vectors(coast, 'r_local_m')[0], vectors(coast, 'v_local_m_s')[0]))
+                raise ValueError('Ожидался отсчёт 828 у Дюны с выключенным двигателем.')
+            after = energy(vectors(coast, 'r_local_m')[0], vectors(coast, 'v_local_m_s')[0])
+            print('\nПервое торможение у Дюны. Удельная энергия, Дж/кг')
+            print(f'Начало участка (612): {start:+.2f}')
+            print(f'Конец участка (827): модель {end:+.2f}, KSP {game:+.2f}')
+            print(f'После выключения двигателя (828): KSP {after:+.2f}')
         solar = body == 'Sun'
         x = t/21600 if solar else t
         fig, ax = plt.subplots(2, 1, figsize=(7, 6), sharex=True)
@@ -151,15 +173,35 @@ def main():
         for a in ax:
             a.grid()
             a.legend()
-        fig.suptitle(titles[len(rows)-1])
+        fig.suptitle(TITLES[name])
         fig.tight_layout()
         fig.savefig(out / (name+'.png'), dpi=180)
         plt.close(fig)
     table = pd.DataFrame(rows, columns=['arc', 'rows', 'duration_s', 'rms_m',
                                        'final_m', 'final_v_m_s', 'mass_error_kg'])
     table.to_csv(out/'summary.csv', index=False)
-    print(table.to_string(index=False))
+    print('\nСравнение с KSP по участкам полёта')
+    print(f'{"Участок":24} {"Точек":>5} {"Время, с":>10} {"СКО, м":>9} '
+          f'{"δr, м":>9} {"δv, м/с":>9} {"Δm, кг":>7}')
+    for name, n, duration, rms, dr_end, dv_end, dm in rows:
+        print(f'{TITLES[name]:<24} {n:5} {duration:10.2f} {rms:9.4g} {dr_end:9.5g} {dv_end:9.4g} {dm:7.3f}')
+    print('СКО — среднеквадратическое отклонение положения по всем точкам участка.')
+    print('δr и δv — ошибки положения и скорости в конце участка. Δm = m модели − m KSP.')
+    print(f'Графики и summary.csv сохранены в папке {out}')
 
 
 if __name__ == '__main__':
-    main()
+    try:
+        main()
+    except pd.errors.EmptyDataError:
+        sys.exit('В файле телеметрии нет данных.')
+    except KeyError as err:
+        sys.exit(f'Проверьте названия столбцов в CSV. Не найдено: {err}')
+    except FileNotFoundError as err:
+        sys.exit(f'Не найден файл: {err.filename}')
+    except PermissionError as err:
+        sys.exit(f'Нет доступа к файлу или папке: {err.filename}')
+    except FileExistsError as err:
+        sys.exit(f'По этому пути уже есть файл: {err.filename}. Укажите папку для результатов.')
+    except (ValueError, RuntimeError) as err:
+        sys.exit(f'Ошибка расчёта: {err}')

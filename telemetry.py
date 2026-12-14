@@ -1,4 +1,4 @@
-"""Read-only kRPC flight recorder for stock KSP 1; SI units unless noted."""
+"""Запись телеметрии KSP через kRPC. Скрипт только читает данные полёта."""
 import argparse
 import csv
 import json
@@ -24,7 +24,7 @@ def vector(row, name, values):
 
 
 def thrust_vector(engines, total_thrust):
-    """Sum engine thrust vectors; equal nozzle shares are an explicit approximation."""
+    """Складываем векторы тяги. Если сопел несколько, делим тягу двигателя поровну."""
     if total_thrust == 0:
         return (0., 0., 0.), 'zero'
     active = [e for e in engines if e['thrust_N'] > 0]
@@ -110,16 +110,41 @@ def sample(sc, vessel, bodies, index, previous):
     return row
 
 
+# В CSV сохраняем исходные коды событий, в консоли показываем их по-русски.
+EVENTS = {
+    'START': 'начало записи',
+    'SOI_CHANGE': 'смена сферы влияния',
+    'STAGE_CHANGE': 'смена ступени',
+    'BURN_START': 'появилась тяга',
+    'BURN_END': 'тяга прекратилась',
+    'UT_REVERSED': 'игровое время пошло назад',
+    'TRANSITION_DURING_SAMPLE': 'во время опроса сменилось тело или ступень',
+}
+
+
 def main():
-    p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('--address', default='127.0.0.1')
-    p.add_argument('--interval', type=float, default=0.25, help='Minimum wall-clock interval, seconds')
-    p.add_argument('--output', type=Path, default=Path('logs'))
+    p = argparse.ArgumentParser(description=__doc__, add_help=False)
+    p.add_argument('-h', '--help', action='help', help='Показать справку')
+    p.add_argument('--address', default='127.0.0.1', help='Адрес сервера kRPC (по умолчанию 127.0.0.1)')
+    p.add_argument('--interval', default='0.25', help='Интервал между опросами в реальных секундах (по умолчанию 0,25)')
+    p.add_argument('--output', type=Path, default=Path('logs'), help='Папка для записи (по умолчанию logs)')
     a = p.parse_args()
+    try:
+        a.interval = float(a.interval.replace(',', '.'))
+    except ValueError:
+        p.exit(2, 'Интервал задаётся числом секунд, например 0.25.\n')
     if not math.isfinite(a.interval) or a.interval <= 0:
-        p.error('Positive finite interval required')
-    import krpc
-    conn = krpc.connect(name='Mariner 9 recorder', address=a.address)
+        p.exit(2, 'Укажите положительный интервал в секундах, например 0.25.\n')
+    try:
+        import krpc
+    except ModuleNotFoundError as exc:
+        if exc.name != 'krpc':
+            raise
+        p.exit(1, 'Для записи телеметрии установите kRPC: python -m pip install krpc\n')
+    try:
+        conn = krpc.connect(name='Mariner 9 recorder', address=a.address)
+    except OSError:
+        p.exit(1, f'Нет связи с kRPC по адресу {a.address}. Проверьте адрес и запустите сервер в KSP.\n')
     try:
         sc = conn.space_center
         bodies = sc.bodies
@@ -135,7 +160,8 @@ def main():
                 soi_m=b.sphere_of_influence if name != 'Sun' else None)
         (a.output / (stem + '.json')).write_text(json.dumps(metadata, indent=2, allow_nan=False), encoding='utf-8')
         path = a.output / (stem + '.csv')
-        print('Recording:', path, '| Ctrl+C to stop; do not switch vessels', flush=True)
+        print(f'Записываем телеметрию в {path}', flush=True)
+        print('Не переключайте аппарат во время записи. Для остановки нажмите Ctrl+C.', flush=True)
         with path.open('x', newline='', encoding='utf-8') as f:
             writer = csv.DictWriter(f, fieldnames=FIELDS)
             writer.writeheader()
@@ -145,19 +171,21 @@ def main():
             while True:
                 start = time.monotonic()
                 if sc.active_vessel != vessel:
-                    raise RuntimeError('Active vessel changed; restart recorder on the correct vessel')
+                    p.exit(1, 'Активный аппарат сменился. Выберите нужный аппарат и запустите запись заново.\n')
                 row = sample(sc, vessel, bodies, index, previous)
                 writer.writerow(row)
                 f.flush()
                 if row['events'] or index % 20 == 0:
-                    print(index, row['UT_s'], row['body'], row['events'], 'span:', row['UT_span_s'], flush=True)
+                    events = ', '.join(EVENTS.get(code, code) for code in row['events'].split('|'))
+                    print(f"Отсчёт {index}, время {row['UT_s']:.2f} с, {row['body']}, опрос {row['UT_span_s']:.3f} с",
+                          events, flush=True)
                 if previous is not None and row['UT_s'] < previous['UT_s']:
-                    raise RuntimeError('Game time went backwards; restart after loading a save')
+                    p.exit(1, 'Игровое время пошло назад. После загрузки сохранения начните новую запись.\n')
                 previous = row
                 index += 1
                 time.sleep(max(0., a.interval - (time.monotonic() - start)))
     except KeyboardInterrupt:
-        print('Stopped; completed rows saved.')
+        print('Запись остановлена. Полученные данные сохранены.')
     finally:
         conn.close()
 

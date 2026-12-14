@@ -15,15 +15,15 @@ def test_circle():
         d['r_local_m_'+k] = r[:, i]
         d['v_local_m_s_'+k] = v[:, i]
     _, y, dr, dv = replay(d, 'Kerbin', False)
-    assert max(dr) < .02
-    assert max(dv) < 1e-4
-    assert np.all(y[6] == 3000)
-    print('Circular orbit: max error', max(dr), 'm')
+    assert max(dr) < .02, 'Ошибка положения достигла 2 см.'
+    assert max(dv) < 1e-4, 'Ошибка скорости достигла 0,0001 м/с.'
+    assert np.all(y[6] == 3000), 'Без тяги масса должна оставаться постоянной.'
+    print(f'Круговая орбита. Максимальная ошибка положения за один оборот: {max(dr)*1000:.3f} мм')
 
 
 
 def test_inputs():
-    # Synthetic validation cases only. The flight files are never modified.
+    # Ошибки вносим в копию тестовой таблицы.
     d = pd.DataFrame({'UT_s': [0., .25, .5], 'sample': [0, 1, 2],
                       'body': 'Duna', 'body_end': 'Duna', 'stage': 2, 'stage_end': 2,
                       'UT_span_s': 0., 'altitude_m': 400000., 'mass_kg': 3000.,
@@ -42,7 +42,7 @@ def test_inputs():
             replay(select(bad, 0, 2, 'Duna', True), 'Duna', True)
     with np.testing.assert_raises(ValueError):
         replay(d.iloc[:0], 'Duna', True)
-    print('Input validation: 12 invalid intervals rejected')
+    print('Проверка входных данных пройдена. Все 12 некорректных участков отклонены.')
 
 
 if __name__ == '__main__':

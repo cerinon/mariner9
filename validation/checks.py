@@ -1,4 +1,4 @@
-"""Дополнительные проверки расчёта. Запуск из папки с model.py или с путём к ней.
+"""Дополнительные проверки расчёта. Запуск: python validation/checks.py (из корня проекта).
 Читает телеметрию, параметры Дюны из JSON и таблицу reference/summary.csv.
 """
 import json
@@ -10,7 +10,7 @@ import pandas as pd
 
 
 sys.dont_write_bytecode = True
-root = Path(sys.argv[1] if len(sys.argv) > 1 else '.').resolve()
+root = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(root))
 import model as M
 
